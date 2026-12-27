@@ -95,6 +95,7 @@ describe("Plain-English intake validation, guards, and fallback", () => {
   });
 
   it("5. falls back to manual form when API key is missing or upstream times out", async () => {
+    vi.stubEnv("GEMINI_API_KEY", "");
     vi.stubEnv("OPENAI_API_KEY", "");
     const reqMissingKey = new Request("http://localhost/api/intake", {
       method: "POST",
@@ -133,5 +134,58 @@ describe("Plain-English intake validation, guards, and fallback", () => {
       fallbackToManual: boolean;
     };
     expect(bodyTimeout.fallbackToManual).toBe(true);
+  });
+
+  it("6. supports Gemini API key for plain-English intake extraction", async () => {
+    vi.stubEnv("GEMINI_API_KEY", "test-gemini-key");
+    vi.stubEnv("OPENAI_API_KEY", "");
+
+    vi.spyOn(globalThis, "fetch").mockResolvedValueOnce(
+      new Response(
+        JSON.stringify({
+          candidates: [
+            {
+              content: {
+                parts: [
+                  {
+                    text: JSON.stringify({
+                      name: "Ticket Classifier",
+                      baselineModelId: "gpt-4.1-2025-04-14",
+                      requestsPerMonth: 50_000,
+                      avgInputTokensPerRequest: 400,
+                      avgOutputTokensPerRequest: 50,
+                      taskType: "classification/extraction",
+                      qualityRequirement: "cheapest that works",
+                      inputTokens: 20_000_000,
+                      cachedInputTokens: 0,
+                      outputTokens: 2_500_000,
+                      inferredFields: ["avgInputTokensPerRequest", "avgOutputTokensPerRequest"],
+                    }),
+                  },
+                ],
+              },
+            },
+          ],
+          usageMetadata: { promptTokenCount: 500, candidatesTokenCount: 150 },
+        }),
+        { status: 200 },
+      ),
+    );
+
+    const req = new Request("http://localhost/api/intake", {
+      method: "POST",
+      headers: { "Content-Type": "application/json", "x-forwarded-for": "198.51.100.9" },
+      body: JSON.stringify({ text: "50k tickets a month on GPT-4.1 for classification" }),
+    });
+
+    const res = await POST(req);
+    expect(res.status).toBe(200);
+    const body = (await res.json()) as {
+      extraction: { name: string; baselineModelId: string };
+      fallbackToManual: boolean;
+    };
+    expect(body.fallbackToManual).toBe(false);
+    expect(body.extraction.name).toBe("Ticket Classifier");
+    expect(body.extraction.baselineModelId).toBe("gpt-4.1-2025-04-14");
   });
 });

@@ -5,11 +5,11 @@
 The `POST /api/intake` route uses an LLM solely for **structured field extraction** from plain-English workload descriptions. Per `AGENTS.md`, the LLM **never** computes costs, prices, or savings—all math is performed deterministically by `src/lib/cost-engine.ts`.
 
 ### Model & Parameters
-- **Model**: `gpt-4o-mini`
-- **Temperature**: `0` (deterministic extraction)
-- **Response Format**: `json_object`
+- **Providers Supported**:
+  - **Google Gemini** (`GEMINI_API_KEY`): `gemini-2.0-flash` (`responseMimeType: "application/json"`, `temperature: 0`) — preferred when `GEMINI_API_KEY` is set.
+  - **OpenAI** (`OPENAI_API_KEY`): `gpt-4o-mini` (`response_format: { type: "json_object" }`, `temperature: 0`) — used when `GEMINI_API_KEY` is not set.
 - **Timeout**: `8000 ms` (`AbortSignal.timeout(8000)`)
-- **Authentication**: `process.env.OPENAI_API_KEY` (never hardcoded)
+- **Authentication**: `process.env.GEMINI_API_KEY` or `process.env.OPENAI_API_KEY` (never hardcoded)
 
 ### System Prompt (`buildIntakeSystemPrompt` in `src/lib/intake-prompt.ts`)
 ```text

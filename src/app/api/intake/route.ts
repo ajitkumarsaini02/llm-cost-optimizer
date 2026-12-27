@@ -15,6 +15,7 @@ import { IntakeRequestSchema } from "@/lib/intake-schemas";
 
 const INTAKE_TIMEOUT_MS = 8_000;
 const ESTIMATED_MAX_REQUEST_USD = 0.005;
+const GEMINI_INTAKE_MODEL_ID = "gemini-2.0-flash";
 
 function getClientIp(request: Request): string {
   const forwarded = request.headers.get("x-forwarded-for");
@@ -22,6 +23,93 @@ function getClientIp(request: Request): string {
     return forwarded.split(",")[0]?.trim() || "unknown";
   }
   return request.headers.get("x-real-ip")?.trim() || "local";
+}
+
+async function callGeminiIntake(apiKey: string, userText: string) {
+  const endpoint = `https://generativelanguage.googleapis.com/v1beta/models/${GEMINI_INTAKE_MODEL_ID}:generateContent`;
+  const response = await fetch(endpoint, {
+    method: "POST",
+    headers: {
+      "Content-Type": "application/json",
+      "x-goog-api-key": apiKey,
+    },
+    body: JSON.stringify({
+      systemInstruction: {
+        parts: [{ text: buildIntakeSystemPrompt() }],
+      },
+      contents: [{ role: "user", parts: [{ text: userText }] }],
+      generationConfig: {
+        temperature: 0,
+        responseMimeType: "application/json",
+      },
+    }),
+    signal: AbortSignal.timeout(INTAKE_TIMEOUT_MS),
+  });
+
+  if (!response.ok) {
+    return { ok: false as const, status: response.status };
+  }
+
+  const payload = (await response.json()) as {
+    candidates?: Array<{ content?: { parts?: Array<{ text?: string }> } }>;
+    usageMetadata?: { promptTokenCount?: number; candidatesTokenCount?: number };
+  };
+
+  const model = getModelPricing(GEMINI_INTAKE_MODEL_ID);
+  const spend = calculateModelCostUsd(model, {
+    inputTokens: payload.usageMetadata?.promptTokenCount ?? 1000,
+    cachedInputTokens: 0,
+    outputTokens: payload.usageMetadata?.candidatesTokenCount ?? 400,
+  });
+  recordIntakeSpend(spend);
+
+  return {
+    ok: true as const,
+    content: payload.candidates?.[0]?.content?.parts?.[0]?.text,
+  };
+}
+
+async function callOpenAiIntake(apiKey: string, userText: string) {
+  const baseUrl = process.env.OPENAI_BASE_URL || "https://api.openai.com/v1";
+  const response = await fetch(`${baseUrl}/chat/completions`, {
+    method: "POST",
+    headers: {
+      "Content-Type": "application/json",
+      Authorization: `Bearer ${apiKey}`,
+    },
+    body: JSON.stringify({
+      model: INTAKE_LLM_MODEL_ID,
+      temperature: 0,
+      response_format: { type: "json_object" },
+      messages: [
+        { role: "system", content: buildIntakeSystemPrompt() },
+        { role: "user", content: userText },
+      ],
+    }),
+    signal: AbortSignal.timeout(INTAKE_TIMEOUT_MS),
+  });
+
+  if (!response.ok) {
+    return { ok: false as const, status: response.status };
+  }
+
+  const payload = (await response.json()) as {
+    choices?: Array<{ message?: { content?: string } }>;
+    usage?: { prompt_tokens?: number; completion_tokens?: number };
+  };
+
+  const model = getModelPricing(INTAKE_LLM_MODEL_ID);
+  const spend = calculateModelCostUsd(model, {
+    inputTokens: payload.usage?.prompt_tokens ?? 1000,
+    cachedInputTokens: 0,
+    outputTokens: payload.usage?.completion_tokens ?? 400,
+  });
+  recordIntakeSpend(spend);
+
+  return {
+    ok: true as const,
+    content: payload.choices?.[0]?.message?.content,
+  };
 }
 
 export async function POST(request: Request) {
@@ -72,8 +160,10 @@ export async function POST(request: Request) {
     );
   }
 
-  const apiKey = process.env.OPENAI_API_KEY;
-  if (!apiKey) {
+  const geminiKey = process.env.GEMINI_API_KEY?.trim();
+  const openaiKey = process.env.OPENAI_API_KEY?.trim();
+
+  if (!geminiKey && !openaiKey) {
     return NextResponse.json(
       {
         error: "AI intake is not configured on this server. Please use the manual form below.",
@@ -83,52 +173,22 @@ export async function POST(request: Request) {
     );
   }
 
-  const baseUrl = process.env.OPENAI_BASE_URL || "https://api.openai.com/v1";
-
   try {
-    const response = await fetch(`${baseUrl}/chat/completions`, {
-      method: "POST",
-      headers: {
-        "Content-Type": "application/json",
-        Authorization: `Bearer ${apiKey}`,
-      },
-      body: JSON.stringify({
-        model: INTAKE_LLM_MODEL_ID,
-        temperature: 0,
-        response_format: { type: "json_object" },
-        messages: [
-          { role: "system", content: buildIntakeSystemPrompt() },
-          { role: "user", content: parsedReq.data.text },
-        ],
-      }),
-      signal: AbortSignal.timeout(INTAKE_TIMEOUT_MS),
-    });
+    const llmResult = geminiKey
+      ? await callGeminiIntake(geminiKey, parsedReq.data.text)
+      : await callOpenAiIntake(openaiKey!, parsedReq.data.text);
 
-    if (!response.ok) {
+    if (!llmResult.ok) {
       return NextResponse.json(
         {
-          error: `Upstream AI service returned ${response.status}. Falling back to manual form.`,
+          error: `Upstream AI service returned ${llmResult.status}. Falling back to manual form.`,
           fallbackToManual: true,
         },
         { status: 502 },
       );
     }
 
-    const payload = (await response.json()) as {
-      choices?: Array<{ message?: { content?: string } }>;
-      usage?: { prompt_tokens?: number; completion_tokens?: number };
-    };
-
-    const intakeModel = getModelPricing(INTAKE_LLM_MODEL_ID);
-    const actualSpend = calculateModelCostUsd(intakeModel, {
-      inputTokens: payload.usage?.prompt_tokens ?? 1000,
-      cachedInputTokens: 0,
-      outputTokens: payload.usage?.completion_tokens ?? 400,
-    });
-    recordIntakeSpend(actualSpend);
-
-    const content = payload.choices?.[0]?.message?.content;
-    if (!content) {
+    if (!llmResult.content) {
       return NextResponse.json(
         {
           error: "Empty response from AI intake. Please use the manual form.",
@@ -138,7 +198,7 @@ export async function POST(request: Request) {
       );
     }
 
-    const validated = parseAndValidateIntakeJson(content);
+    const validated = parseAndValidateIntakeJson(llmResult.content);
     if (!validated.success) {
       return NextResponse.json(
         {
