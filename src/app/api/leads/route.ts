@@ -27,10 +27,12 @@ export async function POST(request: Request) {
     );
   }
 
-  const { email, companyName, lines } = parsed.data;
+  const { email, companyName, role, monthlySpendBand, lines } = parsed.data;
   const { report, persistedToSupabase, storageError } = await createAndStoreLeadReport({
     email,
     companyName,
+    role,
+    monthlySpendBand,
     lines,
   });
 

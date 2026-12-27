@@ -5,7 +5,7 @@ import Link from "next/link";
 import { LeadReportForm } from "@/components/LeadReportForm";
 import { LeverChart } from "@/components/LeverChart";
 import { getModelPricing } from "@/data/pricing";
-import { optimizeWorkloadLines, rankTopModelsForWorkload } from "@/lib/cost-engine";
+import { optimizeWorkloadLines } from "@/lib/cost-engine";
 import type { WorkloadLine } from "@/lib/schemas";
 import { DEFAULT_WORKLOAD_LINES, loadWorkloadLines } from "@/lib/workload-storage";
 
@@ -17,7 +17,7 @@ export default function ResultsPage() {
   }, []);
 
   const summary = optimizeWorkloadLines(lines);
-  const top3Models = rankTopModelsForWorkload(lines, 3);
+  const monthlySavings = summary.totals.totalSavingsUsd;
 
   return (
     <div className="space-y-6">
@@ -40,38 +40,75 @@ export default function ResultsPage() {
         </Link>
       </div>
 
-      {/* Summary KPIs */}
+      {/* Headline KPIs */}
       <section aria-label="Cost summary" className="grid grid-cols-1 gap-4 sm:grid-cols-3">
         <div className="rounded-xl border border-slate-200 bg-white p-4 shadow-sm">
           <p className="text-xs font-medium uppercase tracking-wide text-slate-500">
-            Baseline Spend
+            Current Monthly Spend
           </p>
-          <p className="mt-1 font-mono text-2xl font-bold text-slate-900">
+          <p className="mt-1 font-mono text-2xl font-bold text-slate-900 sm:text-3xl">
             ${summary.totals.baselineCostUsd.toFixed(2)}
           </p>
         </div>
 
         <div className="rounded-xl border border-slate-200 bg-white p-4 shadow-sm">
           <p className="text-xs font-medium uppercase tracking-wide text-slate-500">
-            Optimized Spend
+            Optimised Monthly Spend
           </p>
-          <p className="mt-1 font-mono text-2xl font-bold text-indigo-700">
+          <p className="mt-1 font-mono text-2xl font-bold text-indigo-700 sm:text-3xl">
             ${summary.totals.finalCostUsd.toFixed(2)}
           </p>
         </div>
 
         <div className="rounded-xl border border-emerald-200 bg-emerald-50 p-4 shadow-sm">
           <p className="text-xs font-medium uppercase tracking-wide text-emerald-800">
-            Total Savings
+            Annual Savings ({summary.totals.totalSavingsPct.toFixed(1)}%)
           </p>
-          <p className="mt-1 font-mono text-2xl font-bold text-emerald-900">
-            ${summary.totals.totalSavingsUsd.toFixed(2)}{" "}
-            <span className="text-base font-semibold">
-              ({summary.totals.totalSavingsPct.toFixed(1)}%)
+          <p className="mt-1 font-mono text-2xl font-bold text-emerald-900 sm:text-3xl">
+            ${summary.totals.annualSavingsUsd.toFixed(2)}
+            <span className="block text-xs font-semibold text-emerald-800">
+              (${monthlySavings.toFixed(2)}/mo)
             </span>
           </p>
         </div>
       </section>
+
+      {/* Conditional Meterline / Low-Savings Banner */}
+      {monthlySavings >= 1000 && (
+        <section
+          aria-label="Meterline committed capacity offer"
+          className="rounded-xl border border-indigo-300 bg-indigo-950 p-5 text-white shadow-sm"
+        >
+          <h2 className="text-lg font-bold">
+            Save ${monthlySavings.toFixed(0)}/month (${summary.totals.annualSavingsUsd.toFixed(0)}
+            /year) with Meterline
+          </h2>
+          <p className="mt-1 text-sm text-indigo-100">
+            At your volume, Meterline&rsquo;s routing gateway and 20% committed-capacity pricing
+            can capture these savings automatically without engineering rewrites.
+          </p>
+          <a
+            href="#share-report-heading"
+            className="mt-3 inline-block rounded-lg bg-white px-4 py-2 text-sm font-semibold text-indigo-950 hover:bg-indigo-50"
+          >
+            Save Report &amp; Request a Meterline Call →
+          </a>
+        </section>
+      )}
+
+      {monthlySavings < 50 && (
+        <section
+          aria-label="Already efficient setup notice"
+          className="rounded-xl border border-slate-200 bg-slate-100 p-4 text-slate-800"
+        >
+          <h2 className="text-sm font-bold">Your stack is already efficient</h2>
+          <p className="mt-1 text-xs text-slate-600">
+            Estimated savings are under $50/month (${monthlySavings.toFixed(2)}/mo), so a full
+            migration isn&rsquo;t worth the engineering time right now. Enter your email below if
+            you&rsquo;d like us to notify you when provider prices drop for your stack.
+          </p>
+        </section>
+      )}
 
       {/* Lever Chart */}
       <LeverChart
@@ -79,60 +116,15 @@ export default function ResultsPage() {
         totalSavingsUsd={summary.totals.totalSavingsUsd}
       />
 
-      {/* Save & Email Shareable Report */}
-      <LeadReportForm lines={lines} />
-
-      {/* Top 3 Models */}
-      <section
-        aria-labelledby="top-models-heading"
-        className="rounded-xl border border-slate-200 bg-white p-4 shadow-sm sm:p-6"
-      >
-        <h2 id="top-models-heading" className="mb-4 text-lg font-semibold text-slate-900">
-          Top 3 Lowest-Cost Models for Combined Workload
-        </h2>
-        <div className="grid grid-cols-1 gap-4 md:grid-cols-3">
-          {top3Models.map((entry, idx) => (
-            <div
-              key={entry.model.id}
-              className="flex flex-col justify-between rounded-lg border border-slate-200 bg-slate-50 p-4"
-            >
-              <div>
-                <div className="flex items-center justify-between gap-2">
-                  <span className="rounded-full bg-indigo-100 px-2.5 py-0.5 text-xs font-semibold text-indigo-800">
-                    #{idx + 1} • {entry.model.tier}
-                  </span>
-                  <span className="text-xs font-medium uppercase text-slate-500">
-                    {entry.model.provider}
-                  </span>
-                </div>
-                <h3 className="mt-2 text-base font-bold text-slate-900">
-                  {entry.model.displayName}
-                </h3>
-                <p className="text-xs text-slate-600">
-                  ${entry.model.inputPer1M}/1M in • ${entry.model.outputPer1M}/1M out
-                </p>
-              </div>
-              <div className="mt-4 border-t border-slate-200 pt-3">
-                <p className="font-mono text-lg font-bold text-slate-900">
-                  ${entry.costUsd.toFixed(2)}
-                </p>
-                <p className="text-xs font-medium text-emerald-700">
-                  Saves ${entry.savingsVsBaselineUsd.toFixed(2)} vs baseline
-                </p>
-              </div>
-            </div>
-          ))}
-        </div>
-      </section>
-
-      {/* Per-Line Breakdown */}
+      {/* Per-Line Breakdown & Top 3 Model Options per Line */}
       <section aria-labelledby="per-line-heading" className="space-y-4">
         <h2 id="per-line-heading" className="text-lg font-semibold text-slate-900">
-          Per-Line Cost Breakdown
+          Per-Line Breakdown &amp; Top 3 Model Options
         </h2>
-        <div className="space-y-4">
+        <div className="space-y-5">
           {summary.perLine.map((line) => {
             const baselineModel = getModelPricing(line.baselineModelId);
+            const recommendedModel = getModelPricing(line.recommendedModelId);
             return (
               <article
                 key={line.id}
@@ -141,7 +133,12 @@ export default function ResultsPage() {
                 <div className="flex flex-wrap items-baseline justify-between gap-2 border-b border-slate-100 pb-3">
                   <div>
                     <h3 className="text-base font-bold text-slate-900">{line.name}</h3>
-                    <p className="text-xs text-slate-600">Baseline: {baselineModel.displayName}</p>
+                    <p className="text-xs text-slate-600">
+                      {baselineModel.displayName} →{" "}
+                      <span className="font-semibold text-indigo-700">
+                        {recommendedModel.displayName}
+                      </span>
+                    </p>
                   </div>
                   <div className="text-right font-mono text-sm">
                     <span className="text-slate-500 line-through">
@@ -151,13 +148,16 @@ export default function ResultsPage() {
                       → ${line.result.finalCostUsd.toFixed(2)}
                     </span>{" "}
                     <span className="text-xs font-semibold text-emerald-700">
-                      (-{line.result.totalSavingsPct.toFixed(1)}%)
+                      (-${line.result.totalSavingsUsd.toFixed(2)} /{" "}
+                      {line.result.totalSavingsPct.toFixed(1)}%)
                     </span>
                   </div>
                 </div>
 
-                {line.result.breakdown.length > 0 ? (
-                  <div className="mt-3 overflow-x-auto">
+                <p className="mt-3 text-sm text-slate-700">{line.oneSentenceReason}</p>
+
+                {line.result.breakdown.length > 0 && (
+                  <div className="mt-4 overflow-x-auto">
                     <table className="w-full text-left text-xs sm:text-sm">
                       <thead>
                         <tr className="border-b border-slate-200 text-slate-500">
@@ -187,16 +187,43 @@ export default function ResultsPage() {
                       </tbody>
                     </table>
                   </div>
-                ) : (
-                  <p className="mt-3 text-xs text-slate-500">
-                    No optimization levers enabled for this line.
-                  </p>
                 )}
+
+                <div className="mt-4 border-t border-slate-100 pt-4">
+                  <p className="mb-2 text-xs font-semibold uppercase tracking-wide text-slate-500">
+                    Top 3 Eligible Models for This Line
+                  </p>
+                  <div className="grid grid-cols-1 gap-3 md:grid-cols-3">
+                    {line.top3Options.map((opt, idx) => (
+                      <div
+                        key={opt.model.id}
+                        className="rounded-lg border border-slate-200 bg-slate-50 p-3"
+                      >
+                        <div className="flex items-center justify-between text-xs">
+                          <span className="font-semibold text-indigo-700">
+                            #{idx + 1} • {opt.model.tier}
+                          </span>
+                          <span className="uppercase text-slate-500">{opt.model.provider}</span>
+                        </div>
+                        <p className="mt-1 text-sm font-bold text-slate-900">
+                          {opt.model.displayName}
+                        </p>
+                        <p className="font-mono text-sm font-semibold text-slate-900">
+                          ${opt.costUsd.toFixed(2)}/mo
+                        </p>
+                        <p className="mt-1 text-xs text-slate-600">{opt.tradeOff}</p>
+                      </div>
+                    ))}
+                  </div>
+                </div>
               </article>
             );
           })}
         </div>
       </section>
+
+      {/* Save & Email Shareable Report */}
+      <LeadReportForm lines={lines} lowSavings={monthlySavings < 50} />
     </div>
   );
 }

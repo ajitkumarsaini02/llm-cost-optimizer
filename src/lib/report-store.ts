@@ -24,7 +24,9 @@ export function buildPublicReportPayload(
 
 export async function createAndStoreLeadReport(params: {
   email: string;
-  companyName: string;
+  companyName?: string;
+  role?: string;
+  monthlySpendBand?: string;
   lines: readonly WorkloadLine[];
 }): Promise<{
   report: PublicReportPayload;
@@ -37,7 +39,9 @@ export async function createAndStoreLeadReport(params: {
   const supabaseResult = await saveLeadAndReportToSupabase({
     id: reportId,
     email: params.email,
-    company_name: params.companyName,
+    company_name: params.companyName || null,
+    role: params.role || null,
+    monthly_spend_band: params.monthlySpendBand || null,
     report_payload: report,
   });
 

@@ -1,10 +1,34 @@
 import { z } from "zod";
 
-export const ProviderSchema = z.enum(["openai", "anthropic", "google"]);
+export const ProviderSchema = z.enum([
+  "openai",
+  "anthropic",
+  "google",
+  "mistral",
+  "deepseek",
+  "together",
+]);
 export type Provider = z.infer<typeof ProviderSchema>;
 
 export const ModelTierSchema = z.enum(["flagship", "standard", "mini"]);
 export type ModelTier = z.infer<typeof ModelTierSchema>;
+
+export const TaskTypeSchema = z.enum([
+  "chat",
+  "classification/extraction",
+  "summarisation",
+  "code generation",
+  "RAG/Q&A",
+  "agentic/multi-step",
+]);
+export type TaskType = z.infer<typeof TaskTypeSchema>;
+
+export const QualityRequirementSchema = z.enum([
+  "must stay frontier",
+  "good enough is fine",
+  "cheapest that works",
+]);
+export type QualityRequirement = z.infer<typeof QualityRequirementSchema>;
 
 export const ModelPricingSchema = z.object({
   id: z.string().min(1),
@@ -46,6 +70,11 @@ export const WorkloadLineSchema = z.object({
   id: z.string().min(1),
   name: z.string().trim().min(1, "Workload name is required"),
   baselineModelId: z.string().min(1),
+  requestsPerMonth: z.number().nonnegative().default(1000),
+  avgInputTokensPerRequest: z.number().nonnegative().default(1000),
+  avgOutputTokensPerRequest: z.number().nonnegative().default(250),
+  taskType: TaskTypeSchema.default("chat"),
+  qualityRequirement: QualityRequirementSchema.default("good enough is fine"),
   usage: TokenUsageSchema,
   options: OptimizationOptionsSchema,
 });

@@ -1,5 +1,6 @@
 import { z } from "zod";
 import { MODEL_PRICING_CATALOG } from "@/data/pricing";
+import { QualityRequirementSchema, TaskTypeSchema } from "@/lib/schemas";
 
 export const INTAKE_MAX_CHARS = 2000;
 export const INTAKE_MIN_CHARS = 10;
@@ -17,6 +18,11 @@ export const IntakeRequestSchema = z.object({
 export const InferredFieldKeySchema = z.enum([
   "name",
   "baselineModelId",
+  "requestsPerMonth",
+  "avgInputTokensPerRequest",
+  "avgOutputTokensPerRequest",
+  "taskType",
+  "qualityRequirement",
   "inputTokens",
   "cachedInputTokens",
   "outputTokens",
@@ -33,6 +39,11 @@ export const IntakeExtractionSchema = z
   .object({
     name: z.string().trim().min(1).max(120),
     baselineModelId: z.enum(VALID_MODEL_IDS),
+    requestsPerMonth: z.number().nonnegative().default(1000),
+    avgInputTokensPerRequest: z.number().nonnegative().default(1000),
+    avgOutputTokensPerRequest: z.number().nonnegative().default(250),
+    taskType: TaskTypeSchema.default("chat"),
+    qualityRequirement: QualityRequirementSchema.default("good enough is fine"),
     inputTokens: z.number().nonnegative(),
     cachedInputTokens: z.number().nonnegative().default(0),
     outputTokens: z.number().nonnegative(),

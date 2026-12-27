@@ -2,7 +2,9 @@
 create table if not exists public.leads (
   id uuid primary key,
   email text not null,
-  company_name text not null,
+  company_name text,
+  role text,
+  monthly_spend_band text,
   report_payload jsonb not null,
   created_at timestamptz not null default now()
 );

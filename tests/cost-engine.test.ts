@@ -7,6 +7,7 @@ import {
   applyDowngrade,
   applyRouting,
   calculateModelCostUsd,
+  getMinimumTierForTask,
   optimizeWorkload,
   optimizeWorkloadLines,
   rankTopModelsForWorkload,
@@ -122,12 +123,17 @@ describe("Model pricing catalog & deterministic cost engine", () => {
     ]);
   });
 
-  it("7. aggregates multi-line savings and ranks top 3 lowest-cost models deterministically", () => {
+  it("7. aggregates multi-line savings, annual savings, and ranks top 3 models deterministically", () => {
     const lines = [
       {
         id: "l1",
         name: "Line 1",
         baselineModelId: "claude-opus-5-6",
+        requestsPerMonth: 1000,
+        avgInputTokensPerRequest: 1000,
+        avgOutputTokensPerRequest: 1000,
+        taskType: "chat" as const,
+        qualityRequirement: "good enough is fine" as const,
         usage: { inputTokens: 1_000_000, cachedInputTokens: 0, outputTokens: 1_000_000 },
         options: {
           downgradeToModelId: "claude-sonnet-5-6",
@@ -142,8 +148,14 @@ describe("Model pricing catalog & deterministic cost engine", () => {
         id: "l2",
         name: "Line 2",
         baselineModelId: "gpt-4o-2024-08-06",
+        requestsPerMonth: 1000,
+        avgInputTokensPerRequest: 1000,
+        avgOutputTokensPerRequest: 1000,
+        taskType: "classification/extraction" as const,
+        qualityRequirement: "must stay frontier" as const,
         usage: { inputTokens: 1_000_000, cachedInputTokens: 0, outputTokens: 1_000_000 },
         options: {
+          downgradeToModelId: "gpt-4o-2024-08-06",
           routedTrafficFraction: 0,
           cacheHitRate: 0,
           batchFraction: 0.5,
@@ -159,6 +171,9 @@ describe("Model pricing catalog & deterministic cost engine", () => {
     expect(summary.totals.baselineCostUsd).toBeCloseTo(36.5, 10);
     expect(summary.totals.finalCostUsd).toBeCloseTo(19.5, 10);
     expect(summary.totals.totalSavingsUsd).toBeCloseTo(17.0, 10);
+    expect(summary.totals.annualSavingsUsd).toBeCloseTo(204.0, 10);
+    expect(summary.perLine[0].top3Options).toHaveLength(3);
+    expect(summary.perLine[0].oneSentenceReason.length).toBeGreaterThan(10);
 
     const leverSum = summary.leverTotals.reduce((acc, l) => acc + l.savingsUsd, 0);
     expect(leverSum).toBeCloseTo(summary.totals.totalSavingsUsd, 10);
@@ -167,5 +182,11 @@ describe("Model pricing catalog & deterministic cost engine", () => {
     expect(top3).toHaveLength(3);
     expect(top3[0].costUsd).toBeLessThanOrEqual(top3[1].costUsd);
     expect(top3[1].costUsd).toBeLessThanOrEqual(top3[2].costUsd);
+  });
+
+  it("8. enforces task-type and quality-requirement tier floors", () => {
+    expect(getMinimumTierForTask("classification/extraction", "must stay frontier")).toBe("flagship");
+    expect(getMinimumTierForTask("code generation", "cheapest that works")).toBe("standard");
+    expect(getMinimumTierForTask("classification/extraction", "cheapest that works")).toBe("mini");
   });
 });

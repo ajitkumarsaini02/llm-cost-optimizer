@@ -9,6 +9,11 @@ const SAMPLE_LINES: WorkloadLine[] = [
     id: "line-1",
     name: "Support Chat",
     baselineModelId: "claude-opus-5-6",
+    requestsPerMonth: 1000,
+    avgInputTokensPerRequest: 1000,
+    avgOutputTokensPerRequest: 500,
+    taskType: "chat",
+    qualityRequirement: "good enough is fine",
     usage: { inputTokens: 1_000_000, cachedInputTokens: 0, outputTokens: 500_000 },
     options: {
       downgradeToModelId: "claude-sonnet-5-6",

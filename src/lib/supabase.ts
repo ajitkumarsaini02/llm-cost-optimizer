@@ -3,7 +3,9 @@ import type { PublicReportPayload } from "@/lib/lead-schemas";
 interface SupabaseLeadInsert {
   id: string;
   email: string;
-  company_name: string;
+  company_name?: string | null;
+  role?: string | null;
+  monthly_spend_band?: string | null;
   report_payload: PublicReportPayload;
 }
 

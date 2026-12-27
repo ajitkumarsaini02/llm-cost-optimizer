@@ -4,7 +4,14 @@ import { useEffect, useState } from "react";
 import { useRouter } from "next/navigation";
 import { MODEL_PRICING_CATALOG } from "@/data/pricing";
 import { INTAKE_MAX_CHARS, type InferredFieldKey, type IntakeExtraction } from "@/lib/intake-schemas";
-import { WorkloadListSchema, type WorkloadLine } from "@/lib/schemas";
+import {
+  QualityRequirementSchema,
+  TaskTypeSchema,
+  WorkloadListSchema,
+  type QualityRequirement,
+  type TaskType,
+  type WorkloadLine,
+} from "@/lib/schemas";
 import {
   DEFAULT_WORKLOAD_LINES,
   loadWorkloadLines,
@@ -16,10 +23,15 @@ function createBlankLine(index: number): WorkloadLine {
     id: `line-${Date.now()}-${index}`,
     name: `Workload Line ${index}`,
     baselineModelId: MODEL_PRICING_CATALOG[0].id,
+    requestsPerMonth: 10_000,
+    avgInputTokensPerRequest: 1_000,
+    avgOutputTokensPerRequest: 250,
+    taskType: "chat",
+    qualityRequirement: "good enough is fine",
     usage: {
-      inputTokens: 1_000_000,
+      inputTokens: 10_000_000,
       cachedInputTokens: 0,
-      outputTokens: 250_000,
+      outputTokens: 2_500_000,
     },
     options: {
       routedTrafficFraction: 0,
@@ -37,7 +49,6 @@ export function WorkloadForm() {
   const [hydrated, setHydrated] = useState(false);
   const [formError, setFormError] = useState<string | null>(null);
 
-  // Plain-English intake state
   const [intakeText, setIntakeText] = useState("");
   const [intakeLoading, setIntakeLoading] = useState(false);
   const [intakeStatus, setIntakeStatus] = useState<{
@@ -60,6 +71,36 @@ export function WorkloadForm() {
   function updateLine(index: number, updater: (prev: WorkloadLine) => WorkloadLine) {
     setFormError(null);
     setLines((prev) => prev.map((line, i) => (i === index ? updater(line) : line)));
+  }
+
+  function updateVolume(
+    index: number,
+    patch: Partial<
+      Pick<
+        WorkloadLine,
+        "requestsPerMonth" | "avgInputTokensPerRequest" | "avgOutputTokensPerRequest"
+      >
+    >,
+  ) {
+    updateLine(index, (prev) => {
+      const requestsPerMonth = patch.requestsPerMonth ?? prev.requestsPerMonth;
+      const avgInputTokensPerRequest =
+        patch.avgInputTokensPerRequest ?? prev.avgInputTokensPerRequest;
+      const avgOutputTokensPerRequest =
+        patch.avgOutputTokensPerRequest ?? prev.avgOutputTokensPerRequest;
+
+      return {
+        ...prev,
+        requestsPerMonth,
+        avgInputTokensPerRequest,
+        avgOutputTokensPerRequest,
+        usage: {
+          ...prev.usage,
+          inputTokens: requestsPerMonth * avgInputTokensPerRequest,
+          outputTokens: requestsPerMonth * avgOutputTokensPerRequest,
+        },
+      };
+    });
   }
 
   function handleAddLine() {
@@ -101,7 +142,6 @@ export function WorkloadForm() {
       const json = (await res.json()) as {
         extraction?: IntakeExtraction;
         error?: string;
-        fallbackToManual?: boolean;
       };
 
       if (!res.ok || !json.extraction) {
@@ -120,6 +160,11 @@ export function WorkloadForm() {
         id: newId,
         name: ext.name,
         baselineModelId: ext.baselineModelId,
+        requestsPerMonth: ext.requestsPerMonth,
+        avgInputTokensPerRequest: ext.avgInputTokensPerRequest,
+        avgOutputTokensPerRequest: ext.avgOutputTokensPerRequest,
+        taskType: ext.taskType,
+        qualityRequirement: ext.qualityRequirement,
         usage: {
           inputTokens: ext.inputTokens,
           cachedInputTokens: ext.cachedInputTokens,
@@ -193,9 +238,9 @@ export function WorkloadForm() {
           </span>
         </div>
         <p className="mt-1 text-xs text-slate-600">
-          Describe a workload in plain English (e.g., &ldquo;10M input and 2M output tokens per
-          month on Claude Opus 5.6, 50% batch, 60% cached&rdquo;) to pre-fill a line. Falls back to
-          manual entry on error.
+          Describe a workload in plain English (e.g., &ldquo;40k chats a month on Claude Opus 5.6,
+          long system prompt, plus a nightly job tagging 200k tickets&rdquo;) to pre-fill a line.
+          Falls back to manual entry on error.
         </p>
 
         <div className="mt-3 space-y-2">
@@ -208,19 +253,17 @@ export function WorkloadForm() {
             maxLength={INTAKE_MAX_CHARS}
             value={intakeText}
             onChange={(e) => setIntakeText(e.target.value)}
-            placeholder="Describe your model, token volume, and optimization targets..."
+            placeholder="Describe your model, requests/month, prompt size, and task..."
             className="block w-full rounded-md border border-slate-300 bg-white px-3 py-2 text-sm text-slate-900 shadow-xs focus:border-indigo-500 focus:outline-2 focus:outline-indigo-500"
           />
-          <div className="flex flex-wrap items-center gap-3">
-            <button
-              type="button"
-              onClick={handleIntakeParse}
-              disabled={intakeLoading}
-              className="rounded-md bg-indigo-600 px-3.5 py-2 text-xs font-semibold text-white hover:bg-indigo-700 disabled:opacity-50"
-            >
-              {intakeLoading ? "Parsing..." : "Add Line from Description"}
-            </button>
-          </div>
+          <button
+            type="button"
+            onClick={handleIntakeParse}
+            disabled={intakeLoading}
+            className="rounded-md bg-indigo-600 px-3.5 py-2 text-xs font-semibold text-white hover:bg-indigo-700 disabled:opacity-50"
+          >
+            {intakeLoading ? "Parsing..." : "Add Line from Description"}
+          </button>
         </div>
 
         {intakeStatus && (
@@ -248,7 +291,6 @@ export function WorkloadForm() {
 
       <div className="space-y-5">
         {lines.map((line, index) => {
-          const cachedExceedsInput = line.usage.cachedInputTokens > line.usage.inputTokens;
           const linePrefix = `line-${index}`;
 
           return (
@@ -292,13 +334,13 @@ export function WorkloadForm() {
                 </button>
               </div>
 
-              <div className="grid grid-cols-1 gap-4 sm:grid-cols-2 lg:grid-cols-4">
+              <div className="grid grid-cols-1 gap-4 sm:grid-cols-2 lg:grid-cols-3">
                 <div>
                   <label
                     htmlFor={`${linePrefix}-baseline`}
                     className="block text-sm font-medium text-slate-700"
                   >
-                    Baseline Model
+                    Current Provider &amp; Model
                     {renderInferredBadge(line.id, "baselineModelId")}
                   </label>
                   <select
@@ -307,11 +349,11 @@ export function WorkloadForm() {
                     onChange={(e) =>
                       updateLine(index, (prev) => ({ ...prev, baselineModelId: e.target.value }))
                     }
-                    className="mt-1 block w-full rounded-md border border-slate-300 bg-white px-3 py-2 text-sm text-slate-900 shadow-xs focus:border-indigo-500 focus:outline-2 focus:outline-indigo-500"
+                    className="mt-1 block w-full rounded-md border border-slate-300 bg-white px-3 py-2 text-sm text-slate-900 shadow-xs"
                   >
                     {MODEL_PRICING_CATALOG.map((model) => (
                       <option key={model.id} value={model.id}>
-                        {model.displayName} (${model.inputPer1M}/${model.outputPer1M} per 1M)
+                        [{model.provider}] {model.displayName} (${model.inputPer1M}/${model.outputPer1M})
                       </option>
                     ))}
                   </select>
@@ -319,99 +361,145 @@ export function WorkloadForm() {
 
                 <div>
                   <label
-                    htmlFor={`${linePrefix}-input-tokens`}
+                    htmlFor={`${linePrefix}-task-type`}
                     className="block text-sm font-medium text-slate-700"
                   >
-                    Input Tokens
-                    {renderInferredBadge(line.id, "inputTokens")}
+                    Task Type
+                    {renderInferredBadge(line.id, "taskType")}
                   </label>
-                  <input
-                    id={`${linePrefix}-input-tokens`}
-                    type="number"
-                    min={0}
-                    step={1000}
-                    value={line.usage.inputTokens}
+                  <select
+                    id={`${linePrefix}-task-type`}
+                    value={line.taskType}
                     onChange={(e) =>
                       updateLine(index, (prev) => ({
                         ...prev,
-                        usage: {
-                          ...prev.usage,
-                          inputTokens: Math.max(0, Number(e.target.value) || 0),
-                        },
+                        taskType: e.target.value as TaskType,
                       }))
                     }
-                    className="mt-1 block w-full rounded-md border border-slate-300 px-3 py-2 text-sm text-slate-900 shadow-xs focus:border-indigo-500 focus:outline-2 focus:outline-indigo-500"
+                    className="mt-1 block w-full rounded-md border border-slate-300 bg-white px-3 py-2 text-sm text-slate-900 shadow-xs"
+                  >
+                    {TaskTypeSchema.options.map((task) => (
+                      <option key={task} value={task}>
+                        {task}
+                      </option>
+                    ))}
+                  </select>
+                </div>
+
+                <div>
+                  <label
+                    htmlFor={`${linePrefix}-quality`}
+                    className="block text-sm font-medium text-slate-700"
+                  >
+                    Quality Requirement
+                    {renderInferredBadge(line.id, "qualityRequirement")}
+                  </label>
+                  <select
+                    id={`${linePrefix}-quality`}
+                    value={line.qualityRequirement}
+                    onChange={(e) =>
+                      updateLine(index, (prev) => ({
+                        ...prev,
+                        qualityRequirement: e.target.value as QualityRequirement,
+                      }))
+                    }
+                    className="mt-1 block w-full rounded-md border border-slate-300 bg-white px-3 py-2 text-sm text-slate-900 shadow-xs"
+                  >
+                    {QualityRequirementSchema.options.map((q) => (
+                      <option key={q} value={q}>
+                        {q}
+                      </option>
+                    ))}
+                  </select>
+                </div>
+              </div>
+
+              <div className="mt-4 grid grid-cols-1 gap-4 sm:grid-cols-3">
+                <div>
+                  <label
+                    htmlFor={`${linePrefix}-req-month`}
+                    className="block text-sm font-medium text-slate-700"
+                  >
+                    Requests / Month
+                    {renderInferredBadge(line.id, "requestsPerMonth")}
+                  </label>
+                  <input
+                    id={`${linePrefix}-req-month`}
+                    type="number"
+                    min={0}
+                    step={1000}
+                    value={line.requestsPerMonth}
+                    onChange={(e) =>
+                      updateVolume(index, {
+                        requestsPerMonth: Math.max(0, Number(e.target.value) || 0),
+                      })
+                    }
+                    className="mt-1 block w-full rounded-md border border-slate-300 px-3 py-2 text-sm text-slate-900 shadow-xs"
                   />
                 </div>
 
                 <div>
                   <label
-                    htmlFor={`${linePrefix}-cached-tokens`}
+                    htmlFor={`${linePrefix}-avg-in`}
                     className="block text-sm font-medium text-slate-700"
                   >
-                    Pre-Cached Input Tokens
+                    Avg Input Tokens / Req
+                    {renderInferredBadge(line.id, "avgInputTokensPerRequest")}
                   </label>
                   <input
-                    id={`${linePrefix}-cached-tokens`}
+                    id={`${linePrefix}-avg-in`}
                     type="number"
                     min={0}
-                    step={1000}
-                    aria-invalid={cachedExceedsInput}
-                    aria-describedby={cachedExceedsInput ? `${linePrefix}-cached-err` : undefined}
-                    value={line.usage.cachedInputTokens}
+                    step={100}
+                    value={line.avgInputTokensPerRequest}
                     onChange={(e) =>
-                      updateLine(index, (prev) => ({
-                        ...prev,
-                        usage: {
-                          ...prev.usage,
-                          cachedInputTokens: Math.max(0, Number(e.target.value) || 0),
-                        },
-                      }))
+                      updateVolume(index, {
+                        avgInputTokensPerRequest: Math.max(0, Number(e.target.value) || 0),
+                      })
                     }
-                    className="mt-1 block w-full rounded-md border border-slate-300 px-3 py-2 text-sm text-slate-900 shadow-xs focus:border-indigo-500 focus:outline-2 focus:outline-indigo-500"
+                    className="mt-1 block w-full rounded-md border border-slate-300 px-3 py-2 text-sm text-slate-900 shadow-xs"
                   />
-                  {cachedExceedsInput && (
-                    <p
-                      id={`${linePrefix}-cached-err`}
-                      role="alert"
-                      className="mt-1 text-xs font-medium text-red-700"
-                    >
-                      Cannot exceed total input tokens.
-                    </p>
-                  )}
                 </div>
 
                 <div>
                   <label
-                    htmlFor={`${linePrefix}-output-tokens`}
+                    htmlFor={`${linePrefix}-avg-out`}
                     className="block text-sm font-medium text-slate-700"
                   >
-                    Output Tokens
-                    {renderInferredBadge(line.id, "outputTokens")}
+                    Avg Output Tokens / Req
+                    {renderInferredBadge(line.id, "avgOutputTokensPerRequest")}
                   </label>
                   <input
-                    id={`${linePrefix}-output-tokens`}
+                    id={`${linePrefix}-avg-out`}
                     type="number"
                     min={0}
-                    step={1000}
-                    value={line.usage.outputTokens}
+                    step={50}
+                    value={line.avgOutputTokensPerRequest}
                     onChange={(e) =>
-                      updateLine(index, (prev) => ({
-                        ...prev,
-                        usage: {
-                          ...prev.usage,
-                          outputTokens: Math.max(0, Number(e.target.value) || 0),
-                        },
-                      }))
+                      updateVolume(index, {
+                        avgOutputTokensPerRequest: Math.max(0, Number(e.target.value) || 0),
+                      })
                     }
-                    className="mt-1 block w-full rounded-md border border-slate-300 px-3 py-2 text-sm text-slate-900 shadow-xs focus:border-indigo-500 focus:outline-2 focus:outline-indigo-500"
+                    className="mt-1 block w-full rounded-md border border-slate-300 px-3 py-2 text-sm text-slate-900 shadow-xs"
                   />
                 </div>
               </div>
 
-              <div className="mt-5 border-t border-slate-100 pt-4">
+              <p className="mt-2 text-xs text-slate-500">
+                Monthly total:{" "}
+                <span className="font-mono font-medium text-slate-700">
+                  {(line.usage.inputTokens / 1_000_000).toFixed(2)}M
+                </span>{" "}
+                input tokens,{" "}
+                <span className="font-mono font-medium text-slate-700">
+                  {(line.usage.outputTokens / 1_000_000).toFixed(2)}M
+                </span>{" "}
+                output tokens
+              </p>
+
+              <div className="mt-4 border-t border-slate-100 pt-4">
                 <p className="mb-3 text-xs font-semibold uppercase tracking-wide text-slate-500">
-                  Optimization Levers
+                  Caching, Batch &amp; Optimization Levers
                 </p>
                 <div className="grid grid-cols-1 gap-4 sm:grid-cols-2 lg:grid-cols-5">
                   <div>
@@ -419,7 +507,7 @@ export function WorkloadForm() {
                       htmlFor={`${linePrefix}-downgrade`}
                       className="block text-xs font-medium text-slate-700"
                     >
-                      Downgrade To
+                      Downgrade Target
                     </label>
                     <select
                       id={`${linePrefix}-downgrade`}
@@ -435,7 +523,7 @@ export function WorkloadForm() {
                       }
                       className="mt-1 block w-full rounded-md border border-slate-300 bg-white px-2.5 py-2 text-xs text-slate-900"
                     >
-                      <option value="">None</option>
+                      <option value="">Auto (cheapest for tier)</option>
                       {MODEL_PRICING_CATALOG.map((model) => (
                         <option key={model.id} value={model.id}>
                           {model.displayName}
@@ -449,7 +537,7 @@ export function WorkloadForm() {
                       htmlFor={`${linePrefix}-routing-model`}
                       className="block text-xs font-medium text-slate-700"
                     >
-                      Route Traffic To
+                      Route Easy Traffic To
                     </label>
                     <select
                       id={`${linePrefix}-routing-model`}
@@ -506,7 +594,7 @@ export function WorkloadForm() {
                       htmlFor={`${linePrefix}-cache-pct`}
                       className="block text-xs font-medium text-slate-700"
                     >
-                      Cache Hit % (0–100)
+                      Repeated Prefix % (Caching)
                     </label>
                     <input
                       id={`${linePrefix}-cache-pct`}
@@ -533,7 +621,7 @@ export function WorkloadForm() {
                       htmlFor={`${linePrefix}-batch-pct`}
                       className="block text-xs font-medium text-slate-700"
                     >
-                      Batch API % (0–100)
+                      Can Wait 24h % (Batch)
                     </label>
                     <input
                       id={`${linePrefix}-batch-pct`}
@@ -573,7 +661,7 @@ export function WorkloadForm() {
                     className="h-4 w-4 rounded border-slate-300 text-indigo-600 focus:ring-indigo-500"
                   />
                   <label htmlFor={`${linePrefix}-commit`} className="text-xs font-medium text-slate-700">
-                    Apply 20% committed-use discount on remaining spend
+                    Include Meterline 20% committed-capacity discount on remaining spend
                   </label>
                 </div>
               </div>

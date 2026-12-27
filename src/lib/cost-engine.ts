@@ -3,7 +3,10 @@ import {
   OptimizationOptionsSchema,
   TokenUsageSchema,
   type ModelPricing,
+  type ModelTier,
   type OptimizationOptions,
+  type QualityRequirement,
+  type TaskType,
   type TokenUsage,
   type WorkloadLine,
 } from "@/lib/schemas";
@@ -252,10 +255,20 @@ export function optimizeWorkload(
   };
 }
 
+export interface RankedModelOption {
+  model: ModelPricing;
+  costUsd: number;
+  savingsVsBaselineUsd: number;
+  tradeOff: string;
+}
+
 export interface LineOptimizationSummary {
   id: string;
   name: string;
   baselineModelId: string;
+  recommendedModelId: string;
+  oneSentenceReason: string;
+  top3Options: RankedModelOption[];
   result: OptimizationResult;
 }
 
@@ -271,6 +284,7 @@ export interface MultiLineOptimizationSummary {
     finalCostUsd: number;
     totalSavingsUsd: number;
     totalSavingsPct: number;
+    annualSavingsUsd: number;
   };
   leverTotals: LeverTotal[];
 }
@@ -282,6 +296,70 @@ const ALL_LEVERS: readonly LeverStepResult["lever"][] = [
   "batch",
   "commit",
 ];
+
+const TIER_RANK: Record<ModelTier, number> = {
+  mini: 1,
+  standard: 2,
+  flagship: 3,
+};
+
+export function getMinimumTierForTask(
+  taskType: TaskType,
+  qualityRequirement: QualityRequirement,
+): ModelTier {
+  if (qualityRequirement === "must stay frontier") {
+    return "flagship";
+  }
+  if (taskType === "code generation" || taskType === "agentic/multi-step") {
+    return "standard";
+  }
+  if (qualityRequirement === "good enough is fine") {
+    return taskType === "classification/extraction" || taskType === "summarisation"
+      ? "mini"
+      : "standard";
+  }
+  return "mini";
+}
+
+function getEligibleModelsForLine(
+  taskType: TaskType,
+  qualityRequirement: QualityRequirement,
+): ModelPricing[] {
+  const minTier = getMinimumTierForTask(taskType, qualityRequirement);
+  return MODEL_PRICING_CATALOG.filter((m) => TIER_RANK[m.tier] >= TIER_RANK[minTier]);
+}
+
+function describeModelTradeOff(model: ModelPricing, baseline: ModelPricing): string {
+  if (model.id === baseline.id) return "Current baseline model; zero migration effort.";
+  if (model.tier === "mini") return "Lowest token cost; best for structured or high-volume tasks.";
+  if (model.tier === "standard") return "Balanced quality and cost; safe mid-tier migration.";
+  return "Frontier capability; maximizes accuracy at higher per-token cost.";
+}
+
+export function rankTopModelsForLine(
+  line: WorkloadLine,
+  topN = 3,
+): RankedModelOption[] {
+  const baselineModel = getModelPricing(line.baselineModelId);
+  const baselineCostUsd = calculateModelCostUsd(baselineModel, line.usage);
+  const eligible = getEligibleModelsForLine(
+    line.taskType ?? "chat",
+    line.qualityRequirement ?? "good enough is fine",
+  );
+
+  return eligible
+    .map((model) => {
+      const costUsd = calculateModelCostUsd(model, line.usage);
+      return {
+        model,
+        costUsd,
+        savingsVsBaselineUsd: baselineCostUsd - costUsd,
+        tradeOff: describeModelTradeOff(model, baselineModel),
+      };
+    })
+    .sort((a, b) => a.costUsd - b.costUsd || a.model.id.localeCompare(b.model.id))
+    .slice(0, Math.max(0, topN));
+}
 
 /**
  * Evaluate multiple workload lines deterministically and aggregate per-lever savings.
@@ -295,16 +373,44 @@ export function optimizeWorkloadLines(lines: readonly WorkloadLine[]): MultiLine
   let finalCostUsd = 0;
 
   const perLine: LineOptimizationSummary[] = lines.map((line) => {
-    const result = optimizeWorkload(line.baselineModelId, line.usage, line.options);
+    const top3Options = rankTopModelsForLine(line, 3);
+    const baselineModel = getModelPricing(line.baselineModelId);
+    const cheapestEligible = top3Options[0]?.model;
+
+    const effectiveDowngradeId =
+      line.options.downgradeToModelId ??
+      (cheapestEligible &&
+      calculateModelCostUsd(cheapestEligible, line.usage) <
+        calculateModelCostUsd(baselineModel, line.usage)
+        ? cheapestEligible.id
+        : undefined);
+
+    const effectiveOptions: OptimizationOptions = {
+      ...line.options,
+      downgradeToModelId: effectiveDowngradeId,
+    };
+
+    const result = optimizeWorkload(line.baselineModelId, line.usage, effectiveOptions);
     baselineCostUsd += result.baselineCostUsd;
     finalCostUsd += result.finalCostUsd;
     for (const step of result.breakdown) {
       leverMap.set(step.lever, (leverMap.get(step.lever) ?? 0) + step.savingsUsd);
     }
+
+    const recommendedModelId = effectiveDowngradeId ?? line.baselineModelId;
+    const recommendedModel = getModelPricing(recommendedModelId);
+    const oneSentenceReason =
+      recommendedModelId !== line.baselineModelId
+        ? `Switching ${line.taskType ?? "chat"} traffic from ${baselineModel.displayName} to ${recommendedModel.displayName} meets your "${line.qualityRequirement ?? "good enough is fine"}" bar while cutting monthly spend by $${result.totalSavingsUsd.toFixed(2)}.`
+        : `Keeping ${baselineModel.displayName} meets your "${line.qualityRequirement ?? "good enough is fine"}" bar, with remaining savings driven by caching, batch, routing, or commit levers.`;
+
     return {
       id: line.id,
       name: line.name,
       baselineModelId: line.baselineModelId,
+      recommendedModelId,
+      oneSentenceReason,
+      top3Options,
       result,
     };
   });
@@ -319,18 +425,13 @@ export function optimizeWorkloadLines(lines: readonly WorkloadLine[]): MultiLine
       finalCostUsd,
       totalSavingsUsd,
       totalSavingsPct,
+      annualSavingsUsd: totalSavingsUsd * 12,
     },
     leverTotals: ALL_LEVERS.map((lever) => ({
       lever,
       savingsUsd: leverMap.get(lever) ?? 0,
     })),
   };
-}
-
-export interface RankedModelOption {
-  model: ModelPricing;
-  costUsd: number;
-  savingsVsBaselineUsd: number;
 }
 
 /**
@@ -360,6 +461,7 @@ export function rankTopModelsForWorkload(
       model,
       costUsd,
       savingsVsBaselineUsd: baselineCostUsd - costUsd,
+      tradeOff: `${model.tier} tier ($${model.inputPer1M}/1M in, $${model.outputPer1M}/1M out)`,
     };
   })
     .sort((a, b) => a.costUsd - b.costUsd || a.model.id.localeCompare(b.model.id))
