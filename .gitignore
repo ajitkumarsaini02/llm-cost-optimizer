@@ -2,3 +2,4 @@ docs/*.pdf
 node_modules/
 .next/
 .env*
+!.env.example
